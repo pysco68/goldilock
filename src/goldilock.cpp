@@ -18,7 +18,7 @@
 #include <boost/scope_exit.hpp>
 #include <boost/thread/mutex.hpp>
 #if BOOST_OS_WINDOWS
-#include <boost/winapi/process.hpp>
+#include <boost/process/windows.hpp>
 #endif
 
 #include <cxxopts.hpp>
@@ -39,19 +39,6 @@ namespace tipi::goldilock
   using namespace std::chrono_literals;
 
   inline std::ostream nowhere_sink(0);
-
-  #if BOOST_OS_WINDOWS
-  // boost process handler to tell windows to create a new console when setting up
-  // the new process which is the best equivalent of running a detached process
-  struct new_window_handler : ::boost::process::detail::handler_base
-  {
-    template <class Executor>
-    void on_setup(Executor &e) const
-    {
-      e.creation_flags = boost::winapi::CREATE_NEW_CONSOLE_;
-    }      
-  };
-  #endif
 
   std::vector<std::string> prepare_command(const std::vector<std::string>& cmd) {
     std::string exec = cmd.at(0);
@@ -262,7 +249,10 @@ namespace tipi::goldilock
 
       auto child_process = bp::child(prepared_cmd,
         #if BOOST_OS_WINDOWS
-        new_window_handler(),
+        // CREATE_NO_WINDOW: the detached goldilock gets its own console so its standard
+        // handles stay valid, but no window is shown for it. Creating a *visible* console
+        // here used to pop up one window per lock taken for the length of a build.
+        bp::windows::create_no_window,
         #endif
         bp::std_out > bp::null, 
         bp::std_err > bp::null,
@@ -294,7 +284,18 @@ namespace tipi::goldilock
         fs::remove(temp_file);
         return 0;
       }
-      
+
+      // The detached goldilock writes to null on purpose - handing it our own stderr would keep
+      // the caller's pipe open for as long as the lock is held. That leaves its exit code as the
+      // only thing we can report, so report it rather than failing mutely.
+      if(child_ret.has_value()) {
+        std::cerr << "Fatal: the detached goldilock process exited with code " << child_ret.value()
+                  << " (0x" << std::hex << child_ret.value() << std::dec << ") without acquiring the lock" << std::endl;
+      }
+      else {
+        std::cerr << "Fatal: the detached goldilock process did not acquire the lock" << std::endl;
+      }
+
       return child_ret.value_or(1); // only success if the child returned 0 too
     }
 
@@ -353,7 +354,20 @@ namespace tipi::goldilock
     );
 
     std::thread io_thread([&]() {
-      io.run();
+      // an exception escaping a thread function calls std::terminate() straight away, so it
+      // must not be allowed to leave here - see the note in main(). Asking for a clean exit
+      // lets the main thread wind down and release whatever it already holds.
+      try {
+        io.run();
+      }
+      catch (const std::exception &exc) {
+        std::cerr << "Fatal: unhandled exception on the goldilock io thread: " << exc.what() << std::endl;
+        exit_requested = true;
+      }
+      catch (...) {
+        std::cerr << "Fatal: unhandled exception on the goldilock io thread" << std::endl;
+        exit_requested = true;
+      }
     });
 
     auto clean_stop_io = [&io_thread, &io]() {
@@ -599,5 +613,20 @@ namespace tipi::goldilock
 
 int main(int argc, char **argv)
 {
-  return tipi::goldilock::goldilock_main(argc, argv);
+  // Anything thrown past this point would otherwise reach std::terminate() -> abort(), and on
+  // Windows abort() raises __fastfail(FAST_FAIL_FATAL_APP_EXIT). The caller then sees the
+  // process die with 0xC0000409 and no output at all, which reads like memory corruption
+  // rather than the error it actually is. Catching here also lets the stack unwind, so the
+  // lock spot files get cleaned up on the way out.
+  try {
+    return tipi::goldilock::goldilock_main(argc, argv);
+  }
+  catch (const std::exception &exc) {
+    std::cerr << "Fatal: unhandled exception: " << exc.what() << std::endl;
+    return 1;
+  }
+  catch (...) {
+    std::cerr << "Fatal: unhandled exception" << std::endl;
+    return 1;
+  }
 }

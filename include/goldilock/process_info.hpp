@@ -4,11 +4,14 @@
 
 #include <stdint.h>
 #include <map>
+#include <set>
 #include <functional>
 #include <optional>
 #include <cctype>
 #include <algorithm>
 #include <string>
+#include <thread>
+#include <chrono>
 
 #include "string.hpp"
 
@@ -50,18 +53,50 @@ namespace tipi::goldilock::process_info {
     using win_handle = std::unique_ptr<void, decltype(handle_closer)>;    
     auto hSnapshot = win_handle(INVALID_HANDLE_VALUE, handle_closer);
     
-    HANDLE htemp = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (htemp == INVALID_HANDLE_VALUE) {
-      throw std::runtime_error("CreateToolhelp32Snapshot() failed with error " + std::to_string(GetLastError()));
-    }
-    hSnapshot.reset(htemp);
-   
-    PROCESSENTRY32 ptentry;
-    ptentry.dwSize = sizeof(ptentry);
+    // CreateToolhelp32Snapshot() and Process32First() both fail with ERROR_BAD_LENGTH when the
+    // process list changes while the snapshot is being taken. That is a transient condition and
+    // the documented contract is to retry, not to fail: on a busy machine goldilock would
+    // otherwise throw out of get_process_map() for no good reason.
+    constexpr size_t max_snapshot_attempts = 10;
 
-    bool ok = Process32First(hSnapshot.get(), &ptentry);
+    PROCESSENTRY32 ptentry{};
+    bool ok = false;
+    DWORD snapshot_error = 0;
+
+    for(size_t attempt = 0; attempt < max_snapshot_attempts && !ok; attempt++) {
+
+      if(attempt > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+
+      HANDLE htemp = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+      if (htemp == INVALID_HANDLE_VALUE) {
+        snapshot_error = GetLastError();
+        if(snapshot_error == ERROR_BAD_LENGTH) {
+          continue; // transient - take a new snapshot
+        }
+        throw std::runtime_error("CreateToolhelp32Snapshot() failed with error " + std::to_string(snapshot_error));
+      }
+
+      hSnapshot.reset(htemp);
+
+      ptentry = PROCESSENTRY32{};
+      ptentry.dwSize = sizeof(ptentry);
+
+      ok = Process32First(hSnapshot.get(), &ptentry);
+      if (!ok) {
+        snapshot_error = GetLastError();
+        if(snapshot_error != ERROR_BAD_LENGTH) {
+          throw std::runtime_error("Process32First() failed with error " + std::to_string(snapshot_error));
+        }
+        // transient as well - drop this snapshot and take a fresh one
+        hSnapshot.reset(INVALID_HANDLE_VALUE);
+      }
+    }
+
     if (!ok) {
-      throw std::runtime_error("Process32First() failed with error " + std::to_string(GetLastError()));
+      throw std::runtime_error("Could not take a process snapshot after " + std::to_string(max_snapshot_attempts)
+        + " attempts, last error " + std::to_string(snapshot_error));
     }
 
     const std::string exe_suffix = ".exe";
@@ -206,6 +241,15 @@ namespace tipi::goldilock::process_info {
 
   inline bool is_process_running(pid_t pid) {
     HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+
+    if(process == NULL) {
+      // OpenProcess() failing does not mean the process is gone: ERROR_ACCESS_DENIED is
+      // returned for processes that exist but that we are not allowed to open. Only
+      // ERROR_INVALID_PARAMETER actually tells us there is no such process. Guessing "not
+      // running" here would make goldilock release the lock while the parent is still alive.
+      return GetLastError() != ERROR_INVALID_PARAMETER;
+    }
+
     DWORD ret = WaitForSingleObject(process, 0);
     CloseHandle(process);
     return ret == WAIT_TIMEOUT;
@@ -242,11 +286,21 @@ namespace tipi::goldilock::process_info {
 
 
     std::vector<proc_info> proc_stack;
+    std::set<pid_t> visited;
     bool found_last = false;
     pid_t previous_pid = get_processid();
 
     while(!found_last) {
       auto parent_pi = get_parent_procinfo(previous_pid);
+
+      // A process id is only unique while the process lives, so a recorded parent id can point
+      // at an unrelated process that reused it. That makes the pid -> parent pid graph we are
+      // walking here cyclic in rare cases, and without this guard the walk would never finish
+      // and would grow proc_stack until the allocation fails.
+      if(!visited.insert(previous_pid).second) {
+        found_last = true;
+        break;
+      }
 
       if(!parent_pi || parent_pi.value().parent_pid == previous_pid) {
         found_last = true;
