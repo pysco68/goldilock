@@ -2,7 +2,7 @@ name: build
 on:
   pull_request:
 env:
-  version_in_development: v1.2.1
+  version_in_development: v1.3.0
 
 jobs:
   draft-release:
@@ -21,8 +21,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          owner: tipi-build 
-          repo: goldilock
+          # no owner/repo here on purpose: those inputs mean "release onto a different
+          # repository", so pinning them sends a fork's draft release to tipi-build/goldilock,
+          # which a fork's GITHUB_TOKEN has no write access to. Left out, the action releases
+          # onto the repository the workflow is running in, which is what both the upstream
+          # and a fork want.
           commitish: ${{ github.event.pull_request.head.sha }}
           tag_name: ${{ env.version_in_development }}
           release_name: ${{ env.version_in_development }} ${{ github.event.pull_request.head.sha }}
@@ -162,3 +165,78 @@ jobs:
           cd build/linux/
           # ... we need priviledge to write to the docker socket
           sudo --preserve-env tipi run ctest --verbose -R test_docker
+
+  build-windows:
+    name: build-windows
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    needs: draft-release
+    steps:
+      - uses: actions/checkout@v2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: install and build
+        shell: bash
+        run: |
+          cmake -S . -B build/windows -GNinja -DCMAKE_TOOLCHAIN_FILE=environments/windows-msvc-cxx17.cmake -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/windows
+          cd build/windows/
+          cpack -G ZIP
+      - name: Upload goldilock package
+        if: ${{needs.draft-release.outputs.upload_url}}
+        id: upload-tipi-goldilock-package
+        uses: actions/upload-release-asset@v1
+        env:
+           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          upload_url: ${{needs.draft-release.outputs.upload_url}}
+          asset_path: ./build/windows/goldilock.zip
+          asset_name: goldilock-windows.zip
+          asset_content_type: application/zip
+      - name: Run tests
+        shell: bash
+        run: |
+          cd build/windows/
+          # test_docker needs a docker daemon, and test_benchmark does not currently
+          # complete on windows - see the goldilock issue tracker
+          ctest --verbose -E "test_docker|test_benchmark"
+
+  build-windows-arm64:
+    name: build-windows-arm64
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    needs: draft-release
+    steps:
+      - uses: actions/checkout@v2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_arm64
+      - name: install and build
+        shell: bash
+        run: |
+          cmake -S . -B build/windows-arm64 -GNinja -DCMAKE_TOOLCHAIN_FILE=environments/windows-msvc-arm64-cxx17.cmake -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/windows-arm64
+          cd build/windows-arm64/
+          cpack -G ZIP
+      - name: Upload goldilock package
+        if: ${{needs.draft-release.outputs.upload_url}}
+        id: upload-tipi-goldilock-package
+        uses: actions/upload-release-asset@v1
+        env:
+           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          upload_url: ${{needs.draft-release.outputs.upload_url}}
+          asset_path: ./build/windows-arm64/goldilock.zip
+          asset_name: goldilock-windows-arm64.zip
+          asset_content_type: application/zip
+      # no test step: this is a cross build from an x64 runner, which cannot execute the
+      # arm64 binaries it produces. Running the suite needs a windows-11-arm runner.
