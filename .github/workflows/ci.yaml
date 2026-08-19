@@ -206,20 +206,27 @@ jobs:
           # complete on windows - see the goldilock issue tracker
           ctest --verbose -E "test_docker|test_benchmark"
 
+  # Runs on a native arm64 runner rather than cross building on windows-latest, so that the
+  # test suite actually runs against the binaries being shipped.
+  #
+  # The actions pinned in the other jobs cannot be reused here. arm64 runners only ship a
+  # node20+ runtime, and both actions/checkout@v2 and actions/upload-release-asset@v1 declare
+  # node12. checkout is bumped to v4; the release upload has no maintained equivalent, so it
+  # goes through the REST API directly - which is all the action did anyway.
   build-windows-arm64:
     name: build-windows-arm64
-    runs-on: windows-latest
+    runs-on: windows-11-arm
     permissions:
       contents: write
     needs: draft-release
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
       - name: setup MSVC environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
-          arch: amd64_arm64
+          arch: arm64
       - name: install and build
         shell: bash
         run: |
@@ -230,13 +237,22 @@ jobs:
       - name: Upload goldilock package
         if: ${{needs.draft-release.outputs.upload_url}}
         id: upload-tipi-goldilock-package
-        uses: actions/upload-release-asset@v1
+        shell: bash
         env:
-           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{needs.draft-release.outputs.upload_url}}
-          asset_path: ./build/windows-arm64/goldilock.zip
-          asset_name: goldilock-windows-arm64.zip
-          asset_content_type: application/zip
-      # no test step: this is a cross build from an x64 runner, which cannot execute the
-      # arm64 binaries it produces. Running the suite needs a windows-11-arm runner.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPLOAD_URL: ${{needs.draft-release.outputs.upload_url}}
+        run: |
+          # upload_url is an RFC 6570 template ending in {?name,label} - drop the template part
+          upload_url="${UPLOAD_URL%%\{*}"
+          curl --fail-with-body -sS -X POST \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            -H "Content-Type: application/zip" \
+            --data-binary @build/windows-arm64/goldilock.zip \
+            "${upload_url}?name=goldilock-windows-arm64.zip"
+      - name: Run tests
+        shell: bash
+        run: |
+          cd build/windows-arm64/
+          # test_docker needs a docker daemon, and test_benchmark does not currently
+          # complete on windows - see the goldilock issue tracker
+          ctest --verbose -E "test_docker|test_benchmark"
