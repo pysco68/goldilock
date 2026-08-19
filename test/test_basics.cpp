@@ -50,7 +50,8 @@ namespace goldilock::test {
     BOOST_REQUIRE(!fs::exists(wd));
 
     fs::create_directories(wd);
-    auto result = run_goldilock_command_in(wd, "--lockfile", "test.lock", "--", "echo", random_input_for_echo);
+    const std::string support_app_echo_bin = get_executable_path_from_test_env("support_app_echo");
+    auto result = run_goldilock_command_in(wd, "--lockfile", "test.lock", "--", support_app_echo_bin, "-s", random_input_for_echo);
 
     BOOST_REQUIRE(result.return_code == 0);
     BOOST_REQUIRE(result.output == random_input_for_echo);
