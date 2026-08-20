@@ -18,7 +18,7 @@
 #include <boost/scope_exit.hpp>
 #include <boost/thread/mutex.hpp>
 #if BOOST_OS_WINDOWS
-#include <boost/winapi/process.hpp>
+#include <boost/process/windows.hpp>
 #endif
 
 #include <cxxopts.hpp>
@@ -39,19 +39,6 @@ namespace tipi::goldilock
   using namespace std::chrono_literals;
 
   inline std::ostream nowhere_sink(0);
-
-  #if BOOST_OS_WINDOWS
-  // boost process handler to tell windows to create a new console when setting up
-  // the new process which is the best equivalent of running a detached process
-  struct new_window_handler : ::boost::process::detail::handler_base
-  {
-    template <class Executor>
-    void on_setup(Executor &e) const
-    {
-      e.creation_flags = boost::winapi::CREATE_NEW_CONSOLE_;
-    }      
-  };
-  #endif
 
   std::vector<std::string> prepare_command(const std::vector<std::string>& cmd) {
     std::string exec = cmd.at(0);
@@ -262,7 +249,10 @@ namespace tipi::goldilock
 
       auto child_process = bp::child(prepared_cmd,
         #if BOOST_OS_WINDOWS
-        new_window_handler(),
+        // CREATE_NO_WINDOW: the detached goldilock gets its own console so its standard
+        // handles stay valid, but no window is shown for it. Creating a *visible* console
+        // here used to pop up one window per lock taken for the length of a build.
+        bp::windows::create_no_window,
         #endif
         bp::std_out > bp::null, 
         bp::std_err > bp::null,
