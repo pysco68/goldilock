@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.27.6)
 set(FETCHCONTENT_QUIET OFF CACHE BOOL "" FORCE)
 
 project(goldilock 
-  VERSION "1.1.0"
+  VERSION "1.3.0"
   LANGUAGES CXX
 )
 

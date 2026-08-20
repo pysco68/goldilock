@@ -14,6 +14,7 @@ To perform a new release, the following is required :
 
 - [ ] Merge fixes and features for the release in `develop`
 - [ ] Create a commit in `develop` that increments based on semver [`version_in_development`](https://github.com/tipi-build/goldilock/blob/main/.github/workflows/ci.yaml#L9)
+- [ ] In that same commit, set the matching version in [`include/goldilock/version.hpp.in`](https://github.com/tipi-build/goldilock/blob/main/include/goldilock/version.hpp.in) and in the `project()` call in [`CMakeLists.txt`](https://github.com/tipi-build/goldilock/blob/main/CMakeLists.txt) - these are what `goldilock --version` and the package metadata report, and they do not follow `version_in_development` on their own
 - [ ] Create a pull-request from the [`develop` branch targetting the `main` branch](https://github.com/tipi-build/goldilock/compare/main...develop)
 - [ ] The PR ci.yaml will Create [a draft release](https://github.com/tipi-build/goldilock/releases)
   - [ ] Check that all CI platform builds and tests properly
